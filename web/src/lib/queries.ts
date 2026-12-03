@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, type AiSettings, type ClusterOverview, type CommunityScript, type Connection, type Guest, type GuestBackups, type GuestInsights, type GuestMetadata, type GuestNotes, type GuestOperations, type GuestResourceSettings, type GuestResourceUpdate, type GuestTask, type GuestTaskLog, type GuestTaskStatus, type NativeTaskHistory, type Template } from './api'
+import { api, type AiSettings, type ClusterOverview, type CommunityScriptPage, type Connection, type Guest, type GuestBackups, type GuestInsights, type GuestMetadata, type GuestNotes, type GuestOperations, type GuestResourceSettings, type GuestResourceUpdate, type GuestTask, type GuestTaskLog, type GuestTaskStatus, type NativeTaskHistory, type Template } from './api'
 import { guestApiPath, guestKey, type HistoryRange } from './guest-workspace'
 import type { GuestDiskCapacity, GuestNicLinks } from './api'
 import type { GuestBootOrder } from './api'
@@ -182,10 +182,25 @@ export function useGuestIps(clusterIds: string[]) {
 
 export const useConnections = () => useQuery({ queryKey: ['connections'], queryFn: () => api.get<Connection[]>('/clusters') })
 export const useTemplates = () => useQuery({ queryKey: ['templates'], queryFn: () => api.get<Template[]>('/templates') })
-export const useCommunityScripts = (enabled = true) =>
+export const useCommunityScripts = (enabled = true, q = '', page = 1) =>
   useQuery({
-    queryKey: ['community-scripts'],
-    queryFn: () => api.get<{ scripts: CommunityScript[] }>('/community-scripts'),
+    queryKey: ['community-scripts', q, page],
+    queryFn: async ({ signal }) => {
+      const source = getAgent(), deadline = AbortSignal.timeout(15_000)
+      try {
+        const result = await api.get<CommunityScriptPage>(`/community-scripts?page=${page}&q=${encodeURIComponent(q)}`, { signal: AbortSignal.any([signal, deadline]) })
+        if (source !== getAgent()) throw new Error('The agent changed. Open the catalogue again.')
+        // Older agents return a complete list without pagination metadata.
+        if (result.page === undefined) return { scripts: result.scripts.slice((page - 1) * 30, page * 30), page, perPage: 30, totalItems: result.scripts.length, hasMore: page * 30 < result.scripts.length }
+        return result
+      } catch (error) {
+        if (deadline.aborted && !signal.aborted) throw new Error('The catalogue took too long to respond. Retry, or update your Proxmiu agent if this keeps happening.')
+        throw error
+      }
+    },
     staleTime: 10 * 60_000,
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
     enabled,
   })
