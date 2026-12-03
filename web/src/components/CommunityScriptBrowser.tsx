@@ -1,8 +1,9 @@
 import { Globe, Loader2, Search } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { Badge } from '@/components/ui/badge'
-import { Dialog, DialogBody, DialogContent } from '@/components/ui/dialog'
+import { Dialog, DialogBody, DialogContent, DialogFooter } from '@/components/ui/dialog'
+import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/form'
 import { api, type CommunityScript, type Template } from '@/lib/api'
 import { useCommunityScripts } from '@/lib/queries'
@@ -16,16 +17,19 @@ export function CommunityScriptBrowser({
   onOpenChange: (open: boolean) => void
   onPick: (template: Template) => void
 }) {
-  const scripts = useCommunityScripts(open)
   const [q, setQ] = useState('')
+  const [search, setSearch] = useState('')
+  const [page, setPage] = useState(1)
   const [picking, setPicking] = useState<string>()
-
-  const filtered = useMemo(() => {
-    const needle = q.trim().toLowerCase()
-    const list = scripts.data?.scripts ?? []
-    if (!needle) return list
-    return list.filter((s) => `${s.name} ${s.slug} ${s.description} ${s.category ?? ''}`.toLowerCase().includes(needle))
-  }, [q, scripts.data])
+  const needle = q.trim().toLowerCase()
+  useEffect(() => {
+    const timer = window.setTimeout(() => { setSearch(needle); setPage(1) }, 250)
+    return () => window.clearTimeout(timer)
+  }, [needle])
+  const searching = needle !== search
+  const scripts = useCommunityScripts(open && !searching, search, page)
+  const busy = searching || scripts.isFetching
+  const data = searching ? undefined : scripts.data
 
   const pick = async (script: CommunityScript) => {
     setPicking(script.slug)
@@ -46,18 +50,21 @@ export function CommunityScriptBrowser({
         <DialogBody className="space-y-3">
           <div className="relative">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-faint" strokeWidth={2} />
-            <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search Docker, Jellyfin, Immich…" className="pl-8" autoFocus />
+            <Input value={q} maxLength={160} aria-label="Search all community scripts" onChange={(e) => setQ(e.target.value)} placeholder="Search Docker, Jellyfin, Immich…" className="pl-8" autoFocus />
           </div>
-          {scripts.isLoading && (
+          {(searching || scripts.isPending) && (
             <div className="flex items-center gap-2 py-8 text-[13px] text-muted">
               <Loader2 className="size-4 animate-spin" strokeWidth={2} />
-              Loading the catalogue…
+              {searching || search ? 'Searching the catalogue…' : 'Loading this page…'}
             </div>
           )}
-          {scripts.error && <p className="py-4 text-[13px] text-destructive">{scripts.error.message}</p>}
-          {scripts.data && (
+          {!searching && scripts.error && <div role="alert" className="space-y-2 py-4 text-[13px]">
+            <p className="text-destructive">{scripts.error.message}</p>
+            <Button size="sm" variant="outline" onClick={() => scripts.refetch()} disabled={scripts.isFetching}>Retry</Button>
+          </div>}
+          {data && !scripts.error && (
             <div className="divide-y divide-border-subtle overflow-hidden rounded-md border border-border">
-              {filtered.slice(0, 300).map((s) => (
+              {data.scripts.map((s) => (
                 <button
                   key={s.slug}
                   type="button"
@@ -87,7 +94,7 @@ export function CommunityScriptBrowser({
                   </span>
                 </button>
               ))}
-              {!filtered.length && <p className="px-3 py-6 text-center text-[12px] text-faint">No scripts match “{q}”.</p>}
+              {!data.scripts.length && <p className="px-3 py-6 text-center text-[12px] text-faint">No scripts match “{q}”.</p>}
             </div>
           )}
           <p className="text-[11.5px] leading-relaxed text-faint">
@@ -98,6 +105,13 @@ export function CommunityScriptBrowser({
             and run as root inside the new container. Review the upstream script if you are unsure.
           </p>
         </DialogBody>
+        <DialogFooter className="shrink-0 flex-wrap">
+          <span aria-live="polite" className="mr-auto text-[12px] text-muted">
+            {data ? data.totalItems ? `${(page - 1) * data.perPage + 1}–${Math.min(page * data.perPage, data.totalItems)} of ${data.totalItems}` : 'No results' : `Page ${page}`}
+          </span>
+          <Button size="sm" variant="outline" onClick={() => setPage(page - 1)} disabled={page === 1 || searching || !!picking}>Previous page</Button>
+          <Button size="sm" variant="outline" onClick={() => setPage(page + 1)} disabled={busy || !data?.hasMore || !!scripts.error || !!picking}>Next page</Button>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   )

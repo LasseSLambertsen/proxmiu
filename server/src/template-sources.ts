@@ -1,4 +1,5 @@
 import { templateSourceSchema, type TemplateDef, type TemplateOption, type TemplateSource } from './templates.js'
+import { z } from 'zod'
 
 const COMMUNITY_SCRIPTS_DB = process.env.PROXMIU_COMMUNITY_SCRIPTS_DB ?? 'https://db.community-scripts.org'
 const COMMUNITY_SCRIPTS_SITE = process.env.PROXMIU_COMMUNITY_SCRIPTS_SITE ?? 'https://community-scripts.org'
@@ -73,8 +74,30 @@ export interface ResolvedCommunityScript {
   scriptsBase: string
   coreBase: string
 }
-let cachedScripts: { at: number; scripts: CommunityScriptSummary[] } | undefined
-let listing: Promise<CommunityScriptSummary[]> | undefined
+export interface CommunityScriptPage {
+  scripts: CommunityScriptSummary[]
+  page: number
+  perPage: number
+  totalItems: number
+  hasMore: boolean
+}
+export const communityCatalogQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).max(1000).default(1),
+  q: z.string().trim().max(160).refine(value => !/[\u0000-\u001f\u007f]/.test(value)).default(''),
+}).strict()
+const optionalText = z.string().nullish().transform(value => value ?? undefined)
+const catalogueRecord = z.object({
+  slug: z.string().min(1).max(128).regex(/^[a-z0-9-]+$/), name: z.string().min(1),
+  description: optionalText, logo: optionalText,
+  updateable: z.boolean().nullish().transform(value => value ?? false),
+  architectures: z.array(z.string()).nullish().transform(value => value ?? ['amd64']),
+  install_methods: z.array(z.object({ type: optionalText, resources: z.object({
+    cpu: z.number().nonnegative().optional(), ram: z.number().nonnegative().optional(), hdd: z.number().nonnegative().optional(), os: optionalText, version: optionalText,
+  }).nullish().transform(value => value ?? undefined) })).nullish().transform(value => value ?? undefined),
+  expand: z.object({ type: z.object({ type: z.literal('lxc') }), categories: z.array(z.object({ name: optionalText })).optional() }),
+})
+const cataloguePage = z.object({ page: z.number().int().min(1), perPage: z.literal(30), totalItems: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER), totalPages: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER), items: z.array(catalogueRecord).max(30) })
+const catalogueError = (message: string) => Object.assign(new Error(message), { statusCode: 502 })
 
 function recordResources(record: CommunityRecord) {
   const methods = record.install_methods ?? []
@@ -102,46 +125,72 @@ function summarize(record: CommunityRecord): CommunityScriptSummary {
   }
 }
 
-async function fetchCommunityRecords(): Promise<CommunityRecord[]> {
-  const records: CommunityRecord[] = []
-  for (let page = 1; ; page++) {
+export class CommunityCatalog {
+  private cache = new Map<string, { at: number; value: CommunityScriptPage }>()
+  private pending = new Map<string, Promise<CommunityScriptPage>>()
+  constructor(private options: { fetcher?: typeof fetch; now?: () => number; timeoutMs?: number } = {}) {}
+
+  async list(input: unknown = {}): Promise<CommunityScriptPage> {
+    const parsed = communityCatalogQuerySchema.parse(input)
+    const q = parsed.q.toLowerCase(), page = parsed.page, key = JSON.stringify([q, page]), now = (this.options.now ?? Date.now)()
+    for (const [cachedKey, entry] of this.cache) if (now - entry.at >= 10 * 60_000) this.cache.delete(cachedKey)
+    const cached = this.cache.get(key)
+    if (cached) return cached.value
+    const running = this.pending.get(key)
+    if (running) return running
+    const request = this.fetchPage(page, q).then(value => {
+      if (this.cache.size >= 100) this.cache.delete(this.cache.keys().next().value!)
+      this.cache.set(key, { at: (this.options.now ?? Date.now)(), value })
+      return value
+    }).finally(() => this.pending.delete(key))
+    this.pending.set(key, request)
+    return request
+  }
+
+  private async fetchPage(page: number, q: string): Promise<CommunityScriptPage> {
+    const literal = q.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+    const search = q ? `&&(name~"${literal}"||slug~"${literal}"||description~"${literal}"||categories.name?~"${literal}")` : ''
     const params = new URLSearchParams({
       page: String(page),
-      perPage: '200',
+      perPage: '30',
       sort: 'name',
       expand: 'type,categories',
-      filter: '(is_deleted=false&&is_disabled=false&&is_dev=false)',
+      fields: 'slug,name,description,logo,updateable,architectures,install_methods,expand.type.type,expand.categories.name',
+      filter: `(is_deleted=false&&is_disabled=false&&is_dev=false&&type.type="lxc"${search})`,
     })
-    let res: Response
+    const signal = AbortSignal.timeout(this.options.timeoutMs ?? 10_000)
     try {
-      res = await fetch(`${COMMUNITY_SCRIPTS_DB}/api/collections/script_scripts/records?${params}`, {
-        signal: AbortSignal.timeout(20_000),
+      const res = await (this.options.fetcher ?? globalThis.fetch)(`${COMMUNITY_SCRIPTS_DB}/api/collections/script_scripts/records?${params}`, {
+        signal,
         headers: { 'User-Agent': 'proxmiu' },
       })
-    } catch (err) {
-      throw Object.assign(new Error(`Could not reach Community Scripts: ${(err as Error).message}`), { statusCode: 502 })
+      if (!res.ok) { void res.body?.cancel().catch(() => {}); throw catalogueError(`Could not load Community Scripts (HTTP ${res.status}). Try again.`) }
+      const reader = res.body?.getReader()
+      if (!reader) throw catalogueError('Community Scripts returned an empty catalogue response. Try again.')
+      const decoder = new TextDecoder(), chunks: string[] = []
+      let bytes = 0
+      try {
+        for (;;) {
+          const part = await reader.read()
+          if (part.done) break
+          bytes += part.value.byteLength
+          if (bytes > 1_000_000) { void reader.cancel().catch(() => {}); throw catalogueError('The Community Scripts page is too large to load safely.') }
+          chunks.push(decoder.decode(part.value, { stream: true }))
+        }
+        chunks.push(decoder.decode())
+      } finally { reader.releaseLock() }
+      const body = cataloguePage.parse(JSON.parse(chunks.join('')))
+      if (body.page !== page || body.totalPages !== Math.ceil(body.totalItems / 30) || new Set(body.items.map(item => item.slug)).size !== body.items.length) throw catalogueError('Community Scripts returned inconsistent catalogue data. Try again.')
+      return { scripts: body.items.map(summarize), page, perPage: 30, totalItems: body.totalItems, hasMore: page < body.totalPages }
+    } catch (error) {
+      if ((error as { statusCode?: number }).statusCode === 502) throw error
+      throw catalogueError(signal.aborted ? 'Community Scripts took too long to respond. Try again.' : 'Community Scripts returned invalid or unavailable catalogue data. Try again.')
     }
-    if (!res.ok) throw Object.assign(new Error(`Could not list Community Scripts (${res.status})`), { statusCode: 502 })
-    const body = (await res.json()) as { items: CommunityRecord[]; totalPages?: number }
-    records.push(...(body.items ?? []))
-    if (!body.totalPages || page >= body.totalPages) break
   }
-  return records.filter((r) => r.expand?.type?.type === 'lxc' && !r.is_dev)
 }
 
-export async function listCommunityScripts(): Promise<CommunityScriptSummary[]> {
-  if (cachedScripts && Date.now() - cachedScripts.at < 10 * 60_000) return cachedScripts.scripts
-  listing ??= fetchCommunityRecords()
-    .then((records) => {
-      const scripts = records.map(summarize).sort((a, b) => a.name.localeCompare(b.name))
-      cachedScripts = { at: Date.now(), scripts }
-      return scripts
-    })
-    .finally(() => {
-      listing = undefined
-    })
-  return listing
-}
+const communityCatalog = new CommunityCatalog()
+export const listCommunityScripts = (query: unknown = {}) => communityCatalog.list(query)
 
 async function communityDetail(slug: string): Promise<CommunityRecord> {
   const detail = await fetchText(`${COMMUNITY_SCRIPTS_SITE}/api/script-detail?slug=${encodeURIComponent(slug)}`, `Community Scripts entry "${slug}"`)

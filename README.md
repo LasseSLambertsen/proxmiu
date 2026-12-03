@@ -95,7 +95,7 @@ The **agent** is a small Node service that runs on your network (Docker, or any 
 - **Agent self-update** - opt-in Settings card that checks the configured upstream ref for a newer commit; the update runs in a transient systemd unit and reloads the page when the agent is back.
 - **Reviewed host updates** - opt in from a node’s Updates menu, enroll a dedicated restricted helper, review every package/version and type the node name before installation. Durable host jobs recover through Settings after disconnects. See [host update setup and recovery](docs/proxmox-host-updates.md).
 - **Command palette** – <kbd>⌘K</kbd> / <kbd>Ctrl K</kbd> to jump to any guest, page or template.
-- **Community Scripts** - browse [community-scripts.org](https://community-scripts.org) and turn any container app into a template; the installer runs inside the guest.
+- **Community Scripts** - browse [community-scripts.org](https://community-scripts.org) in pages of 30, search the full catalogue and turn a container app into a template; the installer runs inside the guest.
 
 Container creation honors the template's nesting setting without automatically enabling root-only feature flags such as `keyctl`. For unprivileged containers, this avoids requesting features the installer's limited account cannot set. Apps that require additional container features need deliberate administrator configuration in Proxmox; Proxmiu does not grant privileges or retry creation as root.
 

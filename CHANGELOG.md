@@ -10,6 +10,10 @@ User-visible changes are recorded here. GitHub releases use the matching dated v
 - Reviewed configured link-state changes for eligible existing stopped-guest VM/LXC NICs, with fixed identity, typed confirmation, preserved network options and freshly verified native configuration. Bridge/VLAN edits and live PVE 8/9 connectivity validation remain pending.
 - Reviewed growth of eligible existing VM/LXC disks, with deliberate storage inspection, absolute capacity targets, typed confirmation, native resize tasks and freshly observed capacity. Unsupported states remain read-only; real PVE 8/9 allocation and filesystem validation remains pending.
 
+### Fixed
+
+- Load Community Scripts in pages of 30 instead of fetching the entire catalogue before showing it. Search covers the upstream catalogue, visited pages are cached, and stalled requests show a timeout with explicit retry. Update the agent and reload the browser to receive both parts of the fix.
+
 ## [0.1.0] - 2026-11-12
 
 First preview release of Proxmiu. The broader Proxmox administration roadmap is still in progress.

@@ -609,15 +609,7 @@ app.delete<{ Params: { id: string } }>('/api/templates/:id', async (req) => {
   return { ok: true }
 })
 
-app.get<{ Querystring: { q?: string } }>('/api/community-scripts', async (req) => {
-  const q = req.query.q?.trim().toLowerCase()
-  const scripts = await listCommunityScripts()
-  return {
-    scripts: q
-      ? scripts.filter((s) => `${s.name} ${s.slug} ${s.description} ${s.category ?? ''}`.toLowerCase().includes(q))
-      : scripts,
-  }
-})
+app.get('/api/community-scripts', async req => listCommunityScripts(req.query))
 
 app.get<{ Params: { slug: string }; Querystring: { ref?: string } }>('/api/community-scripts/:slug', async (req) => ({
   template: await communityScriptTemplate(req.params.slug, req.query.ref ?? 'main'),

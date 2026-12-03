@@ -6,18 +6,20 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const headers: Record<string, string> = {}
   if (body !== undefined) headers['Content-Type'] = 'application/json'
   const token = getAgent()?.token
   if (token) headers.Authorization = `Bearer ${token}`
   let res: Response
   try {
-    res = await agentFetch(agentHttpUrl(`/api${path}`), { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined })
+    res = await agentFetch(agentHttpUrl(`/api${path}`), { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined, signal })
   } catch {
+    signal?.throwIfAborted()
     throw new ApiError('Cannot reach the Proxmiu agent', 0)
   }
   const data = await res.json().catch(() => ({}))
+  signal?.throwIfAborted()
   if (!res.ok) {
     if (res.status === 401 && !path.startsWith('/auth/')) window.dispatchEvent(new Event('proxmiu:unauthorized'))
     throw new ApiError(data.error ?? `${res.status} ${res.statusText}`, res.status)
@@ -26,7 +28,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 }
 
 export const api = {
-  get: <T>(path: string) => request<T>('GET', path),
+  get: <T>(path: string, options?: { signal?: AbortSignal }) => request<T>('GET', path, undefined, options?.signal),
   post: <T>(path: string, body?: unknown) => request<T>('POST', path, body ?? {}),
   put: <T>(path: string, body?: unknown) => request<T>('PUT', path, body ?? {}),
   del: <T>(path: string, body?: unknown) => request<T>('DELETE', path, body),
@@ -387,6 +389,14 @@ export interface CommunityScript {
   updateable: boolean
   architectures: string[]
   resources: { cpu: number; ram: number; hdd: number; os?: string; version?: string }
+}
+
+export interface CommunityScriptPage {
+  scripts: CommunityScript[]
+  page: number
+  perPage: number
+  totalItems: number
+  hasMore: boolean
 }
 
 export type SelfUpdateState = 'idle' | 'running' | 'success' | 'failed'
